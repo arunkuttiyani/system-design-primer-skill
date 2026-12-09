@@ -1,0 +1,16 @@
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+
+The content of this repository is adapted from the System Design Primer
+by Donne Martin (https://github.com/donnemartin/system-design-primer),
+Copyright 2017 Donne Martin, licensed under CC BY 4.0.
+
+Changes made: the original material was condensed, reorganized into a Claude
+Code skill (SKILL.md plus reference files), and annotated with notes on dated
+content and on bugs in the original code samples.
+
+You are free to share and adapt this material for any purpose, even
+commercially, provided you give appropriate credit, link to the license, and
+indicate if changes were made.
+
+Full license text: https://creativecommons.org/licenses/by/4.0/legalcode
+Human-readable summary: http://creativecommons.org/licenses/by/4.0/
