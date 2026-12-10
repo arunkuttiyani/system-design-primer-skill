@@ -4,9 +4,15 @@ The content of this repository is adapted from the System Design Primer
 by Donne Martin (https://github.com/donnemartin/system-design-primer),
 Copyright 2017 Donne Martin, licensed under CC BY 4.0.
 
-Changes made: the original material was condensed, reorganized into a Claude
-Code skill (SKILL.md plus reference files), and annotated with notes on dated
-content and on bugs in the original code samples.
+Changes made: the original material was condensed and reorganized into a Claude
+Code skill, then (December 2026) substantially rewritten and extended with new
+material on current practice, drawn from the public sources linked in the
+reference files. New object-oriented code samples replace or extend the original
+ones, and notes were added on dated content and on bugs in the original code.
+
+Material added beyond the original primer is shared under the same license.
+Third-party sources are cited by link and summarized in our own words; their
+own terms apply to them.
 
 You are free to share and adapt this material for any purpose, even
 commercially, provided you give appropriate credit, link to the license, and

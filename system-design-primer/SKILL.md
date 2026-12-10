@@ -1,141 +1,125 @@
 ---
 name: system-design-primer
-description: Design and review large-scale systems, and prepare for system design and object-oriented design interviews, using Donne Martin's System Design Primer. Use when the user asks to design a scalable service (URL shortener or Pastebin, Twitter/Facebook feed and search, web crawler, Mint-style finance aggregator, social graph, search-query cache, sales rank, "scale to millions of users"), wants trade-offs explained (CAP, consistency patterns, SQL vs NoSQL, caching strategies, load balancers, sharding, replication, queues, REST vs RPC, TCP vs UDP), needs back-of-the-envelope capacity or availability math, wants an existing architecture or deployment reviewed or fixed (a single server or database that is slow at peak, "how should we scale this", "what should we change first", capacity or reliability bottlenecks, sessions stored on the app server), asks for OOD practice (LRU cache, hash map, parking lot, call center, deck of cards, chat server), or wants an interview study plan or mock interview.
+description: Design and review large-scale software and AI systems, and prepare for system design and object-oriented design interviews. Use when the user asks to design a scalable service (URL shortener, feed, chat, video, ride matching, ticketing, payments, RAG or LLM serving, agents, recommendations), wants trade-offs explained (CAP/PACELC, consistency, SQL vs NoSQL, sharding, replication, caching, load balancing, queues vs logs, REST vs gRPC, monolith vs microservices), needs capacity, latency, cost or availability estimates, wants an existing architecture reviewed or fixed (a server or database slow at peak, "how should we scale this", "what should we change first", reliability, security or cost problems, sessions stored on the app server), asks for OOD or low-level design practice (LRU cache, parking lot, elevator, rate limiter), or wants an interview study plan or mock interview. Based on the System Design Primer, updated December 2026.
 ---
 
-# System Design Primer
+# System design
 
-A working method and knowledge base distilled from the open-source
-[System Design Primer](https://github.com/donnemartin/system-design-primer)
-(README, 8 system design solutions, 6 object-oriented design solutions, and the
-Anki decks). Its central message: **everything is a trade-off**. Every
-component you propose must come with what it costs and what the alternatives are.
+A working method and knowledge base. It started from the open-source
+[System Design Primer](https://github.com/donnemartin/system-design-primer) (2017) and was
+modernized in December 2026 with current practice. Its central message still holds:
+**everything is a trade-off**.
 
-## Pick a mode
+## Pick a mode and read first
 
 | The user wants... | Do this | Read |
 |---|---|---|
-| A design for a system ("design X") | Run the 4-step framework below, end to end | `references/case-studies.md` (closest worked example), `references/concepts.md` |
-| A concept or trade-off explained | Definition, when to use, disadvantages, alternatives. Always give the downsides | `references/concepts.md` |
-| Capacity, QPS, storage, latency or uptime math | Use the estimation recipe below | `references/estimation.md` |
-| An existing architecture reviewed | Identify the likely bottleneck per layer, apply the scaling playbook, state trade-offs | `references/concepts.md`, scaling playbook below |
-| OOD / class design practice | Clarify, define actors and objects, sketch classes, then walk the key flows | `references/ood.md` |
-| Interview prep or a study plan | Pick a track by timeline, then assign topics and practice questions | `references/study-plan.md` |
-| A mock interview | Play interviewer: give a prompt, answer clarifying questions, push on bottlenecks, then grade against the framework | `references/study-plan.md`, `references/case-studies.md` |
-| Further reading, real-world architectures | Point to the curated lists | `references/study-plan.md` |
+| A design ("design X") | Run the method below | `references/case-studies.md`, plus the topic file for the hardest part |
+| An AI or ML system (LLM app, RAG, agents, recommendations) | Same method, add token, GPU, quality and safety budgets | `references/ai-systems.md` |
+| A review of an existing system | Find the measured bottleneck or risk, fix in order of payoff | Playbook below, plus the matching topic file |
+| A concept or trade-off explained | Definition, when to use, disadvantages, alternative | The matching topic file |
+| Capacity, latency, cost or uptime math | Show assumptions and units | `references/estimation.md` |
+| OOD / low-level design | Clarify, model, code, test | `references/ood.md` |
+| Study plan or mock interview | Follow the procedure there | `references/study-plan.md` |
+| Real-company evidence | Quote the entry with its year | `references/real-world.md` |
 
-If a request spans modes (for example "design Instagram and explain your caching
-choice"), run the design framework and pull concept detail from `concepts.md`
-as each component comes up.
+**Topic files** (open the one or two that matter, not all):
 
-**Read before you answer.** This file is the summary; the references hold the
-detail the primer actually gives. Before answering:
-- Design request: open `references/case-studies.md`, read the closest case study and the "Cross-cutting patterns" list, and reuse its structure and numbers. If nothing is close, say so.
-- Concept or trade-off question: open the matching section of `references/concepts.md` and use its listed advantages and disadvantages.
-- Estimation: open `references/estimation.md` for the tables and the worked examples.
-- OOD or interview prep: open `references/ood.md` or `references/study-plan.md`.
-Skip the read only for a one-line factual answer already stated in this file.
+| File | Covers |
+|---|---|
+| `references/concepts.md` | Core fundamentals; start here for basic questions |
+| `references/data.md` | Datastores, consistency, replication, sharding, search, vectors, analytics, backup |
+| `references/messaging.md` | Queues, logs, pub/sub, idempotency, outbox, sagas, workflows, streaming, live updates |
+| `references/networking-caching-apis.md` | Caches, CDN, edge, DNS, load balancing, protocols, API design, rate limiting |
+| `references/reliability.md` | SLOs, overload, retries, cells, multi-region, deploys, observability, outages |
+| `references/architecture.md` | Monolith vs services, compute choices, staged scaling, tenancy, cost |
+| `references/security.md` | Threat modeling, identity, authorization, encryption, privacy, abuse, LLM security |
+| `references/building-blocks.md` | Hashing, consensus, locks, IDs, CRDTs, probabilistic structures, tail latency |
+| `references/freshness.md` | Which facts expire and how to verify them |
+
+Read before answering. Skip it only for a one-line fact already stated in this file.
 
 ## Core principles
 
-1. **Everything is a trade-off.** Never present a component without its disadvantages and at least one alternative.
-2. **Start broad, then go deep** in the few areas the problem stresses. Do not try to cover everything.
-3. **Iterate; do not jump to the final design.** The loop is: benchmark/load test, profile for bottlenecks, address them while weighing alternatives, repeat. Start from a simple design and evolve it. `references/case-studies.md` (Scaling on AWS) is the model of this.
-4. **Numbers drive the design.** Users, requests per second, read:write ratio and data volume decide which patterns you need. Estimate before choosing.
-5. **Say your assumptions out loud.** The interview is an open-ended conversation that you lead. When no one can answer your clarifying questions, state assumptions and proceed.
+1. **Everything is a trade-off.** Every component gets its cost and an alternative.
+2. **Start with the simplest design that meets the requirements**, then add parts for a stated requirement or measured bottleneck. One well-run database, a modular monolith and managed services go a long way.
+3. **Numbers drive the design.** Estimate when the result changes a choice.
+4. **Design for failure and overload**, not only for the happy path.
+5. **Security, privacy, operability and cost are requirements**, not afterthoughts.
+6. **Principles outlast products.** Lead with the technique; name a product as an example.
+7. **State assumptions.** If nobody can answer your questions, say what you assume and proceed.
 
-## The 4-step framework
+## The method for "design X"
 
-Use this for any "design X" request. Keep each step labelled in the answer.
+The primer's four steps (use cases, high-level design, core components, scale), refined. Keep the phases visible in the answer.
 
-### Step 1: Outline use cases, constraints and assumptions
-Scope the problem. Ask (or assume) answers to:
-- Who will use it? How will they use it?
-- How many users? What does the system do? What are the inputs and outputs?
-- How much data? How many requests per second? What is the read:write ratio?
+1. **Scope.** About three functional requirements and three to five quantified non-functional ones (latency percentile, availability SLO, consistency per operation, durability, security, cost). Say what is out of scope.
+2. **Estimate** requests per second (average and peak), storage, bandwidth, and for AI systems tokens and GPUs. Check whether one machine or one database suffices.
+3. **API, entities and data model.** Operations, keys, access patterns, then the datastore.
+4. **High-level design.** A text or Mermaid diagram. Trace one write and one read.
+5. **Deep dives** on the two or three hardest problems: contention, hot keys, consistency, idempotency, fan-out, overload.
+6. **Harden and operate.** Failure of each dependency, blast radius, security and abuse, what to monitor, rollout and rollback, main cost driver.
+7. **Wrap up** with the trade-offs made and what breaks at 10x.
 
-Write out: **in-scope use cases**, **out-of-scope items** (explicitly), **assumptions**
-(traffic is rarely evenly distributed; what must be fast; what need not be realtime),
-and **usage calculations** (see estimation below). Offer to skip the math if the user
-does not want it.
+## Review and scaling playbook
 
-### Step 2: High-level design
-List the important components and how they connect (client, DNS, CDN, load balancer, web server / reverse proxy, API servers, caches, databases, object store, queues, workers). Sketch it as a text or Mermaid diagram. Justify each choice briefly.
-
-### Step 3: Core components
-Go deep on each major use case, as a numbered request flow ("Client calls the Web Server, which forwards to the Write API, which..."). Cover as relevant:
-- **Data model**: tables or key-value layout, primary key, indexes, SQL vs NoSQL reasoning
-- **API**: public REST endpoint and response sketch; RPC for internal calls
-- **Algorithms**: for example hash + Base62 for short links, BFS for shortest path, LRU via hash map + doubly linked list, MapReduce for log aggregation
-- **Code**: only as much as the user wants. Ask how much code is expected
-
-### Step 4: Scale the design
-Find bottlenecks given the constraints, fix them one at a time, and name the trade-off of each fix. Use the scaling playbook. State that you would benchmark, profile, fix, and repeat. Finish with "additional talking points" the user could go deeper on (NoSQL variants, caching placement, async and microservices, communication, security, latency numbers).
-
-## Scaling playbook: symptom to remedy
+Measure first. For a review, order changes by user impact against effort, and say what evidence would confirm each diagnosis.
 
 | Symptom | First remedies | Cost to name |
 |---|---|---|
-| Single box maxed out | Vertical scaling (short term), then split web / app / DB | Expensive, no redundancy, no independent scaling |
-| Web tier is the bottleneck or a single point of failure | Load balancer + multiple stateless web servers across availability zones; move sessions to a shared store | LB can itself be a bottleneck/SPOF; more complexity |
-| Static content load, global latency | CDN (push for low-traffic or rarely-changing content; pull for heavy traffic) | Cost, stale content until TTL, URL rewriting |
-| Read-heavy database | Cache (cache-aside is the default), then read replicas | Cache invalidation; replication lag; possible data loss on master failure |
-| Write-heavy database | Federation (split by function), sharding, denormalization, SQL tuning, or move data to NoSQL | App logic must know where data lives; cross-shard joins; rebalancing; hot shards |
-| Slow work blocks requests | Message queue + workers; task queue for scheduled/heavy jobs; back pressure when queues grow | Added delay and complexity; at-least-once delivery issues |
-| Traffic spikes at predictable hours | Autoscaling, cached hot content | Scale-up lag, complexity |
-| Hot keys, uneven load | Cache in front of DB, consistent hashing for sharded caches/DBs | Rebalancing complexity |
-| Analytics load on the OLTP DB | Offline MapReduce / data warehouse (Redshift, BigQuery); keep recent data only in the DB | Not realtime |
-| Cross-service coupling | Application layer with small services, service discovery (Consul, etcd, ZooKeeper) | Operational and deployment complexity |
-
-Then repeat: new bottleneck, new remedy.
+| Unknown cause | Metrics, traces, slow-query log, load test | Time before any fix |
+| One box maxed out | Bigger instance; split web, app and database | Ceiling and single point of failure remain |
+| App tier is the bottleneck or fragile | Stateless instances across zones behind a load balancer; sessions in a shared store | More parts; shared store must be reliable |
+| Read-heavy database | Indexes and query fixes, connection pooling, cache-aside, read replicas | Invalidation, replica lag |
+| Write-heavy database | Tune and scale the primary, batch, move append-heavy or derived data out, split by function, then shard or distributed SQL | Cross-shard queries, migration, hot shards |
+| Cache stampede or hot key | Request coalescing, jittered TTL, stale-while-revalidate, local cache | Staleness |
+| Static or global traffic | CDN with versioned URLs | Purge and staleness |
+| Slow work blocks requests | Queue plus idempotent workers, or a durable workflow | Delay, duplicates, dead letters |
+| Dual writes drift (database and queue) | Transactional outbox or change data capture | Pipeline to operate; consumers dedupe |
+| Dependency failures cascade | Deadlines, one layer of jittered retries with a budget, shed load, degrade gracefully | Some requests are refused |
+| One tenant or bad deploy takes everyone down | Per-tenant limits, canaries, cells | Operational overhead |
+| Analytics hurts production | CDC into a warehouse, lakehouse or columnar store | Freshness lag |
+| Bill growing fast | Cost per request, right-size, cache, storage tiers, check egress | Engineering time |
 
 ## Quick decision rules
 
-- **CAP**: partitions happen, so the real choice is CP vs AP. CP when you need atomic reads and writes (waiting may time out). AP when eventual consistency is acceptable or the system must keep working despite failures.
-- **Consistency**: weak (best effort, e.g. memcached, VoIP, realtime games), eventual (async replication, e.g. DNS, email; good for high availability), strong (sync replication, e.g. file systems and RDBMS; good for transactions).
-- **SQL vs NoSQL**: SQL for structured and relational data, strict schema, complex joins, transactions, mature tooling. NoSQL for semi-structured data, flexible schema, no complex joins, TB-PB scale, very high IOPS. NoSQL fits clickstream/log ingest, leaderboards, temporary data like carts, hot tables, metadata/lookup tables.
-- **NoSQL flavor**: key-value (hash table, O(1), in-memory cache layer), document (JSON values, flexible, occasionally changing data), wide column (huge datasets, high availability; Bigtable/HBase/Cassandra), graph (complex many-to-many relationships; social networks).
-- **Cache update**: cache-aside (lazy loading, app manages; most common), write-through (cache is main store, sync write; no stale data, slower writes), write-behind (async write; fast but risks data loss), refresh-ahead (pre-refresh hot entries; only helps if you predict well).
-- **Load balancer layer**: L4 (IP/port, cheaper, NAT) vs L7 (reads headers/cookies, can route by content type, more flexible). Reverse proxy is useful even with one server; a load balancer needs several.
-- **Queues**: Redis (simple, messages can be lost), RabbitMQ (popular, AMQP, you manage nodes), SQS (hosted, higher latency, may deliver twice); Celery for Python task queues.
-- **Protocol**: TCP when all data must arrive intact; UDP when lowest latency matters and late data is worse than lost data (VoIP, video, games).
-- **API style**: REST (data/resources, stateless, cacheable) for public APIs; RPC (behaviors, tight coupling, faster) for internal calls.
-- **Replication**: master-slave (reads scale, promotion logic needed) vs master-master (writes survive a failure, but conflict resolution and looser consistency or higher write latency).
+- **CAP/PACELC:** partitions happen; during one, choose per operation between refusing and serving stale. Otherwise the choice is latency against consistency.
+- **Datastore:** relational (PostgreSQL or MySQL) by default. Choose key-value or wide-column for known access patterns at very large scale, distributed SQL for cross-region or beyond-one-writer transactions, object storage for blobs, a search index or vector index only when queries need it.
+- **Cache:** cache-aside with a TTL by default; know how entries are invalidated and what happens when the cache is empty.
+- **Async:** a queue distributes work; a log keeps events for replay and many consumers. Delivery is at-least-once in practice, so make effects idempotent.
+- **Transactions:** keep them in one database or shard; across services use a saga with compensations rather than two-phase commit.
+- **API:** REST for public APIs, gRPC for internal calls, GraphQL when clients need varied shapes; paginate with cursors; accept idempotency keys on unsafe retries.
+- **Architecture:** modular monolith first; split a service for a named reason (scale, team ownership, release cadence, isolation).
+- **Region strategy:** multiple zones by default. Multiple regions only with a stated RTO, RPO and consistency choice.
+- **AI:** start with a hosted model; add retrieval for private or changing knowledge; use a plain workflow before an agent; treat model output and retrieved text as untrusted.
 
 ## Numbers worth remembering
 
-- 2.5 million seconds per month. 1 req/s is about 2.5 M req/month; 40 req/s is about 100 M/month; **400 req/s is about 1 B/month**.
-- Memory 250 us per MB, SSD about 4x memory, disk about 80x memory (sequential reads). Datacenter round trip 500 us. HDD seek 10 ms. CA to Netherlands and back 150 ms.
-- Availability: three 9s is about 8h 46m downtime per year; four 9s is about 52.6 min per year. In sequence multiply; in parallel use `1 - (1-A)(1-B)`.
+Orders of magnitude for planning; conditions and sources are in `references/estimation.md`.
 
-Full tables and worked examples are in `references/estimation.md`.
+- 86,400 seconds per day (about 10^5); about 2.5 million per month. 400 requests/s is about 1 billion/month.
+- Memory access about 100 ns; local NVMe read tens of microseconds; network SSD about 0.5 ms or more.
+- Round trip: same zone under 1 ms, cross-zone about 0.5-1.3 ms, across a continent 60-75 ms, between far continents 150-260 ms.
+- Availability: 99.9% is about 8.8 hours of downtime a year; 99.99% about 52.6 minutes. Serial dependencies multiply. Redundancy helps only as far as failures are independent.
+- Little's law: concurrency = arrival rate x time in system. Latency climbs sharply as utilization nears 100%.
 
 ## Answer style
 
-- Lead with the structure (the four steps), then fill it in. Use tables for trade-offs and numbered lists for request flows.
-- Put numbers on things: "about 40 reads/s average, so a cache plus read replicas is enough; 2,000 writes/s needs sharding".
-- For every component, add a one-line **Disadvantage(s)** and an alternative.
-- Match depth to the user's context: the study guide says short timelines favor breadth, long timelines add depth. Senior candidates are expected to go further.
-- Keep a first-pass design to roughly 800 to 1,200 words: one table for trade-offs, one numbered flow per key use case, short bullets. Do not write every component to full depth. Close by offering the deepest-risk areas as follow-ups (for example "dispatch races", "geo index sharding", "mock interview on this design").
-- Offer next steps (deeper dive on one component, practice question, follow-up grilling) rather than dumping everything.
+- Lead with the recommendation or structure, then the detail. Tables for trade-offs, numbered lists for request flows.
+- Put numbers on claims and label estimates as estimates.
+- Keep a first-pass design to roughly 900 to 1,400 words. Offer the riskiest areas as follow-ups instead of expanding everything.
+- Match depth to the user: more breadth for short preparation, more operational depth for senior levels.
+- In a mock interview, play the interviewer and do not teach until the end.
 
-## Honest limits
+## Freshness and honesty
 
-- The primer dates from about 2017 and is partly dated. Examples: "master/slave" is now commonly "primary/replica" or "leader/follower"; the MySQL query cache it mentions was removed in MySQL 8.0; its link list is mostly historical. Use its principles, check tool specifics.
-- The primer itself lists **consistent hashing, scatter-gather and distributed computing with MapReduce as "under development"**, and calls its security section thin. If you cover these, say that the detail comes from general knowledge, not the primer.
-- Some code samples in the primer's solutions are intentionally sketches and contain bugs (see `references/ood.md`). Do not copy them verbatim into production-quality answers.
-- Do not invent primer content. When something is not in `references/`, say it is outside the primer.
-
-## Reference files
-
-- `references/concepts.md`: every topic in the primer's index, with definitions, advantages, disadvantages, and when to use each
-- `references/estimation.md`: powers of two, latency numbers, availability math, conversion shortcuts, and the usage calculations from every solution
-- `references/case-studies.md`: the 8 system design solutions condensed (Pastebin/Bit.ly, Twitter, web crawler, Mint, social graph, query cache, sales rank, scaling on AWS)
-- `references/ood.md`: the 6 object-oriented design solutions, with approach and known code issues
-- `references/study-plan.md`: study tracks, interview approach, extra practice questions with references, real-world architectures, company blogs, Anki decks
+- Reference files were last reviewed in **December 2026**. Versions, prices, limits, product status, standards and model names expire. When one matters and you have web access, verify it; otherwise quote it with its date. See `references/freshness.md`.
+- "(unverified)" in a reference file means the claim rests on a secondary source or background knowledge. Do not present it as established.
+- Do not attribute modern material to the primer. Say it comes from this skill's later research.
+- Never invent a number, source or company practice.
 
 ## Attribution
 
-Content is derived from the System Design Primer by Donne Martin, licensed
-[CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). This skill is an
-adapted summary; credit the original when reusing it.
+Derived from the System Design Primer by Donne Martin, licensed
+[CC BY 4.0](http://creativecommons.org/licenses/by/4.0/), then substantially rewritten and
+extended. Credit the original when reusing it.

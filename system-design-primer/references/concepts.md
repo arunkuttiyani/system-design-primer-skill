@@ -1,237 +1,331 @@
-# System design concepts
+# Core fundamentals
 
-Condensed from the System Design Primer's "Index of system design topics". Each
-topic gives what it is, when it helps, and its disadvantages. Everything is a
-trade-off.
+Last reviewed: December 2026.
 
-Contents: [Starting point](#starting-point) · [Performance vs scalability](#performance-vs-scalability) · [Latency vs throughput](#latency-vs-throughput) · [CAP](#availability-vs-consistency-cap) · [Consistency patterns](#consistency-patterns) · [Availability patterns](#availability-patterns) · [DNS](#domain-name-system-dns) · [CDN](#content-delivery-network-cdn) · [Load balancer](#load-balancer) · [Reverse proxy](#reverse-proxy-web-server) · [Application layer](#application-layer) · [Database](#database) · [Cache](#cache) · [Asynchronism](#asynchronism) · [Communication](#communication) · [Security](#security)
+Open this when you need the basic trade-off behind a concept or component.
 
----
+Based on the System Design Primer (2017), corrected and extended; do not attribute every point to the primer.
+
+## Decision table
+
+| Need | Default choice | Choose otherwise when |
+|---|---|---|
+| More web or app capacity | Stateless instances behind a load balancer | One bigger box still meets load and availability targets |
+| Static or cacheable content | Pull CDN | Large, known, rarely changing catalogue: push |
+| Primary datastore | Relational database | Access pattern, scale or data shape clearly favours another store |
+| Read load | Indexes, then cache-aside, then read replicas | Reads must be current: read the primary |
+| Write load | Tune and scale the single primary first | Still saturated: split by function, then shard or use distributed SQL |
+| Slow or deferrable work | Queue plus idempotent workers | The caller needs the result now |
+| Public API | REST over HTTPS | Varied clients: consider GraphQL |
+| Internal calls | RPC (for example gRPC) | Consumers react to facts later: events |
+| Code structure | Modular monolith | A named reason to split a service |
 
 ## Starting point
 
-Learn the basics in this order: vertical vs horizontal scaling, caching, load balancing, database replication, database partitioning. The primer's recommended starting material: the Harvard scalability lecture (video) and the "Scalability for Dummies" series (clones, databases, caches, asynchronism). Then study the three high-level trade-offs below.
+Learn in this order: vertical vs horizontal scaling, caching, load balancing, replication, partitioning. The primer's introductory readings are old: use them for ideas, not tooling.
+
+- **Vertical scaling:** a bigger machine. Simple and goes a long way. Cost: a hard ceiling, a single point of failure, disruptive resizing.
+- **Horizontal scaling:** more machines. Cost: coordination, stateless service design, more connections into databases and caches.
 
 ## Performance vs scalability
 
-- A service is **scalable** if performance increases in proportion to resources added. Usually that means serving more units of work, but it can mean handling larger units (growing datasets).
-- Performance problem: slow for a single user. Scalability problem: fast for one user, slow under heavy load.
+- **Scalable:** capacity grows roughly in proportion to resources added, in request volume or data size.
+- Slow for one user is a performance problem. Fast for one user but slow under load is a scalability problem.
+- **Cost:** designing for scale you will not reach adds complexity and often slows the single-user path.
+- **Go deeper:** `architecture.md` (staged scaling).
 
 ## Latency vs throughput
 
-- **Latency**: time to perform an action or produce a result. **Throughput**: number of actions or results per unit time.
-- Aim for **maximal throughput with acceptable latency**.
+- **Latency:** time for one operation. **Throughput:** operations per unit time.
+- Aim for the highest throughput at acceptable latency, stated as percentiles (p99), not averages.
+- **Cost:** batching and deep queues raise throughput and also latency; running near full utilisation makes tail latency climb sharply.
+- **Go deeper:** `estimation.md`; `building-blocks.md` (queueing, tail latency).
 
-## Availability vs consistency (CAP)
+## Everything is a trade-off
 
-In a distributed system you can have only two of three guarantees:
-- **Consistency**: every read gets the most recent write, or an error.
-- **Availability**: every request gets a response, with no guarantee it is the latest data.
-- **Partition tolerance**: the system keeps operating despite network partitions.
+For every component, name its benefit, cost, failure mode and simpler alternative. Add pieces only for a stated requirement or measured bottleneck: benchmark, profile, fix, repeat.
 
-Networks are unreliable, so you must support partition tolerance. The real software trade-off is consistency vs availability.
+**Cost:** each added component is more to operate, monitor and secure.
 
-- **CP** (consistency + partition tolerance): waiting for a partitioned node can time out. Choose when the business needs atomic reads and writes.
-- **AP** (availability + partition tolerance): returns the most readily available version, possibly stale; writes propagate after the partition heals. Choose when eventual consistency is acceptable or the system must keep working despite external errors.
+## CAP and PACELC
+
+CAP is about behaviour **during a network partition**: a system cannot keep both linearizable consistency (C) and a response from every non-failed node (A). The primer's "pick two of three" framing misleads, because partitions are not optional.
+
+- **CP behaviour:** refuse or time out rather than return stale or conflicting data. Cost: errors during partitions.
+- **AP behaviour:** keep answering and reconcile later. Cost: stale reads, conflicting writes.
+- **PACELC:** if partitioned, choose availability or consistency; else choose latency or consistency. The "else" branch governs normal operation: synchronous replication costs latency, asynchronous costs staleness.
+
+Many systems fit neither label, and choices differ per operation. Say what users see.
+
+**Go deeper:** `data.md` (CAP and PACELC, consistency models).
 
 ## Consistency patterns
 
-With multiple copies of data you must decide how to synchronize them.
-- **Weak**: after a write, reads may or may not see it (best effort). Seen in memcached. Fits realtime use: VoIP, video chat, multiplayer games (you do not hear what was said while you lost signal).
-- **Eventual**: reads will eventually see the write, typically within milliseconds; replication is asynchronous. Seen in DNS and email. Fits highly available systems.
-- **Strong**: reads see the write; replication is synchronous. Seen in file systems and RDBMSes. Fits systems that need transactions.
+| Pattern | Promise | Fits | Disadvantage |
+|---|---|---|---|
+| Weak | A read may never see a write; best effort | Live voice, video, game state, disposable cache entries | Lost or stale data is normal |
+| Eventual | Replicas converge once writes stop; no inherent time bound | DNS, feeds, counters, async replicas | Stale or out-of-order reads |
+| Strong (linearizable) | Reads see the latest acknowledged write | Locks, uniqueness, balances | Coordination latency; unavailable to some clients in a partition |
+
+- A relational database is not automatically strong: replicas can lag (even some synchronous setups), and default isolation levels permit anomalies.
+- Useful middle ground: **read-your-writes** (users see their own changes) and causal consistency.
+
+**Go deeper:** `data.md` (consistency models and isolation, replica lag).
 
 ## Availability patterns
 
-Two complementary patterns: **fail-over** and **replication**.
+Availability comes from redundancy plus a tested way to switch to it.
 
-**Fail-over**
-- **Active-passive** (master-slave failover): heartbeats between active and standby. If the heartbeat stops, the passive takes over the active's IP and resumes service. Downtime depends on hot vs cold standby. Only the active serves traffic.
-- **Active-active** (master-master failover): both serve traffic and share load. Public-facing: DNS must know both public IPs. Internal: application logic must know both servers.
-- Disadvantages: more hardware and complexity; possible data loss if the active fails before new writes replicate to the passive.
+| Pattern | How it works | Disadvantage |
+|---|---|---|
+| Active-passive failover | A standby takes over when health checks or heartbeats fail | Idle capacity; takeover delay; false detection |
+| Active-active | All nodes serve; traffic is spread by DNS, anycast or a load balancer | Write conflicts if stateful; survivors need spare capacity |
+| Replication | Copies of data on other nodes (see Databases) | Lag, or write latency if synchronous |
 
-**Replication**: see master-slave and master-master under Database.
+Both failover forms need more hardware. Stateful failover can lose recent writes, or produce two primaries (split-brain) unless the old one is fenced.
 
-**Availability in numbers** (uptime as a percentage, counted in "nines")
-- 99.9% (three 9s): 8h 45m 57s/year, 43m 49.7s/month, 10m 4.8s/week, 1m 26.4s/day.
-- 99.99% (four 9s): 52m 35.7s/year, 4m 23s/month, 1m 5s/week, 8.6s/day.
-- **In sequence**: `A_total = A_foo * A_bar`. Two 99.9% components give about 99.8%.
-- **In parallel**: `A_total = 1 - (1 - A_foo)(1 - A_bar)`. Two 99.9% components give 99.9999%.
+**Availability math**
+- 99.9% allows about 8.8 hours of downtime a year; 99.99% about 52.6 minutes.
+- Dependencies in series multiply: two at 99.9% give about 99.8%.
+- Redundant copies: `1 - (1 - a)(1 - b)`, so two at 99.9% give 99.9999% **only if failures are independent**. Shared deploys, config and control planes usually break that assumption.
+
+**Go deeper:** `reliability.md` (SLOs, failover, multi-region); `building-blocks.md` (fencing).
 
 ## Domain name system (DNS)
 
-Translates a domain name to an IP address. Hierarchical, with a few authoritative servers at the top. Your router or ISP says which DNS servers to query. Lower-level servers cache mappings, which can go stale due to propagation delay; browsers and OSes cache for a time set by the **TTL**.
+Resolves names to addresses through a hierarchy of root, top-level and authoritative servers. Clients ask a recursive resolver (ISP, company or public), and answers are cached for the record's **TTL**.
 
-Record types: **NS** (name servers for the domain), **MX** (mail servers), **A** (name to IP), **CNAME** (name to another name or to an A record).
+- Records: **A/AAAA** (IPv4/IPv6 address), **CNAME** (alias; not allowed at a zone apex), **NS** (name servers), **MX** (mail).
+- Managed DNS can route by weight, latency, geography or health.
 
-Managed DNS (CloudFlare, Route 53) can route by: weighted round robin (keep traffic off servers under maintenance, balance varying cluster sizes, A/B testing), latency-based, geolocation-based.
+**Disadvantages:** cached answers delay failover; lookups add some latency; resolver-based geo routing is approximate; DNS and the automation editing it are a failure domain and attack target.
 
-Disadvantages: a slight lookup delay (mitigated by caching); management is complex and generally in the hands of governments, ISPs and large companies; DNS providers have been DDoS targets.
+**Go deeper:** `networking-caching-apis.md` (DNS, anycast).
 
 ## Content delivery network (CDN)
 
-A globally distributed network of proxy servers serving content from locations near the user. Typically static files (HTML/CSS/JS, photos, video); some CDNs such as CloudFront also support dynamic content. Improves performance by serving from nearby data centers and by offloading your servers.
+Edge servers that cache and serve content near users, offloading the origin. Modern CDNs also carry dynamic traffic and run edge code, not just static files.
 
-- **Push CDN**: you upload content when it changes and rewrite URLs to the CDN; you control expiry and updates. Minimizes traffic but maximizes storage. Good for low-traffic sites or content that rarely changes.
-- **Pull CDN**: the CDN fetches from your server on the first request, then caches for a TTL. The first request is slower. Minimizes CDN storage but can create redundant traffic if files expire before they change. Good for heavy-traffic sites; only recently requested content stays on the CDN.
+| Type | How | Fits | Disadvantage |
+|---|---|---|---|
+| Pull | Edge fetches from the origin on a miss | Most web traffic | Slow first request; origin spikes after expiry or purge |
+| Push | You upload content ahead of demand | Large, known, rarely changing files | You manage uploads and expiry; storage cost |
 
-Disadvantages: cost can be significant (weigh against costs without a CDN); content may be stale until TTL expiry; static URLs must change to point at the CDN.
+**General disadvantages:** usage cost, stale content until TTL or purge, risk of caching private responses under a wrong cache key. Versioned URLs make invalidation easier.
+
+**Go deeper:** `networking-caching-apis.md` (HTTP caching, CDN and edge).
 
 ## Load balancer
 
-Distributes incoming requests across computing resources (app servers, databases) and returns the response to the right client. Benefits: avoids unhealthy servers, avoids overload, helps eliminate a single point of failure. Hardware (expensive) or software (HAProxy, NGINX). Also provides **SSL termination** (decrypt incoming and encrypt outgoing so backends skip the cost and you avoid installing certs everywhere) and **session persistence** (cookies route a client to the same instance when apps do not track sessions).
+Spreads traffic over healthy instances; often terminates TLS and offers session affinity. Usually a managed service or software (NGINX, HAProxy, Envoy).
 
-Run several in active-passive or active-active to avoid a single point of failure. Routing metrics: random, least loaded, session/cookies, round robin or weighted round robin, layer 4, layer 7.
+- **Layer 4:** routes connections by address and port. Cheap and fast, blind to request content.
+- **Layer 7:** routes by host, path, headers or cookies. More capable, more CPU and latency.
+- Algorithms: round robin or weighted, least requests, power of two choices, hash-based affinity.
+- Long-lived HTTP/2 and gRPC connections balance poorly behind L4 alone.
+- Keep app servers **stateless**: sessions and uploads go to a shared store or object storage.
 
-- **Layer 4**: looks at transport-layer info (source and destination IP and ports), not packet contents; forwards packets and does NAT. Less time and compute than L7 at the cost of flexibility, though the gap is small on modern hardware.
-- **Layer 7**: looks at the application layer (headers, message, cookies). Terminates the connection, reads the message, picks a server, opens a new connection. Example: route video traffic to video servers and billing traffic to security-hardened servers.
+**Disadvantages:** another hop and component; can be a bottleneck, or a single point of failure unless redundant; affinity unbalances load and loses sessions when an instance dies.
 
-**Horizontal scaling**: scale out on commodity machines (cheaper, higher availability, easier hiring) rather than **vertical scaling** (a bigger, more expensive box). Disadvantages: more complexity and cloning; servers must be **stateless** (no sessions or profile pictures stored locally; keep sessions in a database or a persistent cache such as Redis or Memcached); downstream caches and databases must handle more simultaneous connections.
+**Go deeper:** `networking-caching-apis.md` (load balancing).
 
-Load balancer disadvantages: can become a bottleneck if under-resourced or misconfigured; adds complexity; a single LB is itself a single point of failure, and adding more adds more complexity.
+## Reverse proxy
 
-## Reverse proxy (web server)
+A front door that forwards client requests to internal servers. It hides backends and can handle TLS, compression, caching, static files and connection limits. Useful even with one server; a load balancer matters once there are several. One product often does both jobs. An **API gateway** is a reverse proxy with API concerns such as authentication and rate limiting.
 
-Centralizes internal services behind a unified public interface; forwards requests to a server that can fulfil them. Benefits: security (hide backend info, blacklist IPs, limit connections per client), scalability and flexibility (clients see only the proxy's IP), SSL termination, compression, caching, serving static content directly.
+**Disadvantages:** added complexity and a hop; a single instance is a single point of failure; business logic tends to creep into it.
 
-**Load balancer vs reverse proxy**: an LB is useful with multiple servers, often routing to a set serving the same function. A reverse proxy is useful even with one server. NGINX and HAProxy do both at layer 7.
-
-Disadvantages: more complexity; a single reverse proxy is a single point of failure, and multiple (failover) adds more complexity.
+**Go deeper:** `networking-caching-apis.md` (API gateway and service mesh).
 
 ## Application layer
 
-Separating the web layer from the application (platform) layer lets you scale and configure each independently; adding an API means adding app servers, not necessarily web servers. The **single responsibility principle** favors small, autonomous services working together; small teams with small services can plan more aggressively for growth. Workers in this layer enable asynchronism.
+Separating the web tier from application services lets each scale and deploy independently; workers handle background jobs.
 
-- **Microservices**: independently deployable, small, modular services; each runs its own process and communicates through a lightweight, well-defined mechanism. For a Pinterest-like product: user profile, follower, feed, search, photo upload.
-- **Service discovery**: Consul, Etcd, ZooKeeper track registered names, addresses and ports; health checks (often an HTTP endpoint) verify integrity. Consul and Etcd include a built-in key-value store for config and shared data.
+- **Microservices:** independently deployable services owning their data. The primer favours them readily; the usual default now is a **modular monolith**, splitting only for a named reason (scaling shape, isolation, compliance, team ownership).
+- **Service discovery:** finding healthy instances. Platform DNS (for example in Kubernetes) often suffices; otherwise a registry such as Consul, etcd or ZooKeeper.
 
-Disadvantages: loosely coupled services need a different approach to architecture, operations and process than a monolith; microservices add deployment and operational complexity.
+**Disadvantages:** network latency, partial failure, distributed data, harder debugging, per-service operations. A registry is itself a critical dependency.
 
-## Database
+**Go deeper:** `architecture.md`; `reliability.md` (timeouts, retries, breakers).
 
-### Relational database (RDBMS)
-Data organized in tables. **ACID** transaction properties: **Atomicity** (all or nothing), **Consistency** (valid state to valid state), **Isolation** (concurrent execution equals serial execution), **Durability** (committed stays committed).
+## Databases
 
-Scaling techniques: master-slave replication, master-master replication, federation, sharding, denormalization, SQL tuning.
+### Relational (SQL)
 
-**Master-slave replication**: master serves reads and writes and replicates to slaves that serve only reads (slaves can replicate to further slaves). If the master goes down, the system runs read-only until a slave is promoted or a new master is provisioned. Disadvantage: promotion logic is needed.
+Tables, joins, constraints and **ACID** transactions: atomicity, consistency (declared rules hold), isolation (strength depends on the chosen level), durability.
 
-**Master-master replication**: both masters serve reads and writes and coordinate on writes; if one fails the system continues with both. Disadvantages: needs a load balancer or application logic to choose where to write; most are loosely consistent (violating ACID) or have higher write latency from synchronization; conflict resolution gets harder with more write nodes and higher latency.
+**Disadvantage:** a single primary limits write capacity, and schema changes on large tables need care.
 
-**Replication disadvantages (both)**: data loss if the master fails before new writes replicate; reads can be bogged down replaying writes; more read slaves means more replication lag; a master may write with multiple threads while replicas replay on a single thread; more hardware and complexity.
+### Scaling techniques
 
-**Federation (functional partitioning)**: split databases by function (for example forums, users, products). Less read/write traffic per database, so less replication lag; smaller databases fit in memory so cache hits improve; no single master serializing writes, so writes run in parallel. Disadvantages: not effective if the schema has huge functions or tables; app logic must pick the database; joins across databases are harder (server link); more hardware and complexity.
+| Technique | What it does | Main disadvantage |
+|---|---|---|
+| Primary/replica (single-leader) | Primary takes writes; replicas serve reads | Replica lag; failover can lose acknowledged writes if async |
+| Multi-primary (multi-leader) | Several nodes accept writes | Conflicts, or high latency to coordinate |
+| Federation (functional split) | Separate database per domain | No joins or transactions across them |
+| Sharding | Rows split by a partition key | Hot shards, cross-shard queries, resharding |
+| Denormalization | Store redundant copies for cheaper reads | Copies drift; writes cost more |
+| SQL tuning | Measure, then fix queries, indexes and schema | Indexes slow writes and take space |
 
-**Sharding**: distribute data across databases so each manages a subset (for example users by last-name initial or geography). Same benefits as federation, plus smaller indexes and faster queries; if one shard is down the others still work (add replication to avoid data loss). Disadvantages: app logic must understand shards (complex SQL); lopsided distribution (power users overload a shard); rebalancing is complex, and **consistent hashing** reduces data transfer; cross-shard joins are harder; more hardware and complexity.
+- Order of attack: queries and indexes, connection pooling, cache, replicas, functional split, then sharding.
+- **Distributed SQL** (for example Spanner, CockroachDB) shards and replicates for you, at the price of commit latency and compatibility gaps.
 
-**Denormalization**: improve read performance at the cost of some write performance by writing redundant copies to avoid expensive joins. Some RDBMS (PostgreSQL, Oracle) have materialized views to maintain copies. Helps once data is federated/sharded and cross-datacenter joins become costly. Reads can outnumber writes 100:1 or 1000:1. Disadvantages: duplicated data; constraints to keep copies in sync add design complexity; under heavy write load it can perform worse than the normalized version.
-
-**SQL tuning**: benchmark (simulate load, e.g. `ab`) and profile (e.g. slow query log) first. Then:
-- *Tighten the schema*: `CHAR` instead of `VARCHAR` for fixed length (fast random access); `TEXT` for large text; `INT` for numbers up to 2^32 (about 4 billion); `DECIMAL` for currency (avoids floating-point error); avoid large `BLOB`s, store a location instead; `VARCHAR(255)` is the largest count that fits in an 8-bit number; set `NOT NULL` where applicable to help search performance.
-- *Use good indices*: on columns used in `SELECT`, `GROUP BY`, `ORDER BY`, `JOIN`. Usually self-balancing B-trees, with logarithmic search/insert/delete. Costs: memory and slower writes. For bulk loads it can be faster to drop indices, load, then rebuild.
-- *Avoid expensive joins*: denormalize where performance demands.
-- *Partition tables*: move hot spots to a separate table to keep them in memory.
-- *Tune the query cache*: in some cases it causes performance problems.
+**Tuning corrections:** MySQL 8.0 removed the query cache. `CHAR` for speed and `VARCHAR(255)` as a magic size are not general rules. A signed `INT` tops out near 2.1 billion, so use 64-bit IDs for growth.
 
 ### NoSQL
-Data in a key-value store, document store, wide column store, or graph database. Data is denormalized; joins are usually done in application code. Most lack true ACID and favor eventual consistency. **BASE** describes them: **B**asically available, **S**oft state (state may change without input), **E**ventual consistency. BASE chooses availability over consistency.
 
-- **Key-value store** (abstraction: hash table): O(1) reads/writes, often memory or SSD backed; can keep keys in lexicographic order for range scans; can store metadata with values. High performance for simple or rapidly changing data (in-memory cache layer). Limited operations push complexity to the app. Basis for document stores and sometimes graph databases. Examples: Redis, Memcached.
-- **Document store** (key-value with documents as values): documents (JSON, XML, binary) hold everything about an object; query by internal structure; organized by collections, tags, metadata or directories. Very flexible; good for occasionally changing data. Examples: MongoDB, CouchDB (SQL-like query languages), DynamoDB (key-value and documents), Elasticsearch.
-- **Wide column store** (abstraction: nested map `ColumnFamily<RowKey, Columns<ColKey, Value, Timestamp>>`): the basic unit is a column; columns group into column families (like a SQL table); access by row key; each value has a timestamp for versioning and conflict resolution. Bigtable (first), HBase (open-source, Hadoop ecosystem), Cassandra (Facebook); keys kept in lexicographic order for range scans. High availability and scalability; very large datasets.
-- **Graph database** (abstraction: graph): nodes are records, arcs are relationships. Optimized for complex relationships (many-to-many, many foreign keys), such as social networks. Relatively new; fewer tools and resources; many are only reachable via REST APIs. Examples: Neo4j, FlockDB.
+| Family | Fits | Main disadvantage |
+|---|---|---|
+| Key-value (for example DynamoDB, Redis) | Lookups by key | Other access patterns are awkward |
+| Document (for example MongoDB) | Nested, aggregate-shaped records | Duplication; cross-document work costs more |
+| Wide-column (for example Cassandra, Bigtable) | Huge write volume, queries by partition key and range | Tables designed around queries; weak ad hoc querying |
+| Graph (for example Neo4j) | Deep relationship traversal | Harder to partition; smaller ecosystem |
 
-### SQL or NoSQL
-- **Choose SQL for**: structured data, strict schema, relational data, complex joins, transactions, clear scaling patterns, established ecosystem, fast index lookups.
-- **Choose NoSQL for**: semi-structured data, dynamic or flexible schema, non-relational data, no need for complex joins, many TB (or PB), very data-intensive workloads, very high IOPS throughput.
-- **Data well suited to NoSQL**: rapid ingest of clickstream and log data, leaderboard or scoring data, temporary data like a shopping cart, frequently accessed ("hot") tables, metadata/lookup tables.
+- **BASE** (basically available, soft state, eventual consistency) describes a style, not every NoSQL product. Many now offer transactions or strong reads, with limits.
+- Search engines are usually derived indexes, not the source of truth.
 
-## Cache
+**SQL or NoSQL:** start relational for structured data, relationships and transactions. Choose a NoSQL family when access patterns are known and narrow, the data shape fits, or write volume and size exceed what one primary handles well. "Many terabytes" or "flexible schema" alone does not decide it.
 
-Caching improves page load times and reduces load on servers and databases. A dispatcher checks whether a request was made before and returns the stored result. Because popular items skew load, a cache in front of a database absorbs uneven loads and spikes.
+**Go deeper:** `data.md` (store choice, replication, sharding, storage engines).
 
-**Where to cache**: client (OS or browser), CDN, web server (reverse proxy; Varnish serves static and dynamic content), database (tune default cache config to your usage), application (in-memory Memcached or Redis between app and storage; RAM is limited so use eviction such as LRU). Redis adds persistence and built-in data structures like sorted sets and lists. Generally avoid file-based caching because it makes cloning and autoscaling harder.
+## Caching
 
-**What to cache**: two broad categories: database queries and objects. Levels: row, query, fully formed serializable objects, fully rendered HTML.
-- *Query-level caching*: hash the query as the key, store the result. Problems: hard to delete cached results of complex queries; when one cell changes you must delete every cached query that might include it.
-- *Object-level caching*: assemble data into a class instance or data structure; remove the object when its underlying data changes; lets workers assemble objects from the latest cached object. Good candidates: user sessions, fully rendered pages, activity streams, user graph data.
+Keeps copies of expensive results closer to the reader: browser, CDN, reverse proxy, in-memory store (for example Redis, Valkey, Memcached), database buffers.
 
-**When to update the cache**
-- **Cache-aside** (lazy loading): the app reads and writes storage; the cache does not talk to storage. Flow: look up in cache (miss), load from DB, add to cache, return. Memcached is typically used this way. Only requested data is cached. Disadvantages: a miss costs three trips; stale data until TTL or write-through; a failed node is replaced by an empty one, raising latency.
-  ```python
-  def get_user(self, user_id):
-      user = cache.get("user.{0}", user_id)
-      if user is None:
-          user = db.query("SELECT * FROM users WHERE user_id = {0}", user_id)
-          if user is not None:
-              key = "user.{0}".format(user_id)
-              cache.set(key, json.dumps(user))
-      return user
-  ```
-- **Write-through**: the app uses the cache as the main store; the cache synchronously writes to the database. Slow writes but fast reads of just-written data; users tolerate update latency more than read latency; no stale data. Disadvantages: a new node does not cache entries until they are updated (pair with cache-aside); most written data may never be read (use a TTL).
-- **Write-behind (write-back)**: add/update in cache, asynchronously write to the store. Faster writes. Disadvantages: data loss if the cache dies before flushing; more complex to implement.
-- **Refresh-ahead**: auto-refresh recently accessed entries before they expire. Lower latency than read-through if the cache predicts access well; worse performance if it predicts badly.
+- Cache **objects** by stable key where possible. Caching raw query results makes invalidation hard.
+- Set TTLs and an eviction policy such as LRU.
 
-Cache disadvantages: keeping it consistent with the source of truth (invalidation is a hard problem); extra application changes (adding Redis/Memcached).
+| Update strategy | How | Disadvantage |
+|---|---|---|
+| Cache-aside | App reads cache, on a miss reads the database and fills the cache | Misses cost extra trips; stale values and fill races |
+| Write-through | Write goes to cache and database before acknowledging | Slower writes; caches data nobody reads |
+| Write-behind | Acknowledge from cache, persist later | Acknowledged writes can be lost |
+| Refresh-ahead | Reload hot keys before expiry | Wasted load if prediction is poor |
+
+Default: cache-aside, and delete the key on write.
+
+**Disadvantages:** invalidation and consistency; stampedes when a hot key expires; hot keys; a cold or failed cache can overload the database.
+
+**Go deeper:** `networking-caching-apis.md` (strategies, failure modes, invalidation).
 
 ## Asynchronism
 
-Asynchronous workflows cut request time for expensive operations that would otherwise run inline, and let you do time-consuming work in advance (for example periodic aggregation).
+Move slow or bursty work out of the request path.
 
-- **Message queues** receive, hold and deliver messages. The app publishes a job and tells the user its status; a worker picks it up, processes it, and signals completion. The user is not blocked. Example: posting a tweet appears instantly on your timeline while delivery to all followers takes time. Redis is a simple broker but messages can be lost; RabbitMQ is popular but needs AMQP adaptation and node management; Amazon SQS is hosted but can have high latency and may deliver a message twice.
-- **Task queues** receive tasks and data, run them, and deliver results; support scheduling and heavy background computation. Celery (mostly Python).
-- **Back pressure**: if queues grow beyond memory you get cache misses, disk reads and slowdown. Limit queue size to keep throughput high and response times good for queued jobs. When full, clients get "server busy" or HTTP 503 and should retry later, ideally with **exponential backoff**.
-- Disadvantage: for inexpensive calculations and realtime workflows, synchronous processing may be better; queues add delay and complexity.
+- **Message queue:** producers send, consumers process and acknowledge (for example SQS, RabbitMQ).
+- **Partitioned log:** retained, replayable stream with ordering per partition (for example Kafka).
+- **Task queue:** job execution with scheduling and retries (for example Celery).
+- **Back pressure:** bound queues; reject or shed when full (429 or 503), and have clients retry with exponential backoff, jitter and a retry cap.
+
+Delivery is commonly at-least-once, so make consumers **idempotent**. Redis can serve as a broker, but durability depends on the structure used and persistence settings.
+
+**Disadvantages:** added delay and moving parts, duplicates, reordering, poison messages, backlogs that hide failure. Stay synchronous for cheap work or when the caller needs the answer.
+
+**Go deeper:** `messaging.md` (delivery semantics, outbox, sagas, real-time delivery).
 
 ## Communication
 
-**HTTP**: request/response protocol for encoding and transporting data between client and server; self-contained, so requests can pass through routers and servers that balance load, cache, encrypt and compress. Application-layer protocol that relies on TCP (or UDP).
+### HTTP
 
-| Verb | Description | Idempotent | Safe | Cacheable |
-|---|---|---|---|---|
-| GET | Reads a resource | Yes | Yes | Yes |
-| POST | Creates a resource or triggers processing | No | No | Yes, if the response has freshness info |
-| PUT | Creates or replaces a resource | Yes | No | No |
-| PATCH | Partially updates a resource | No | No | Yes, if the response has freshness info |
-| DELETE | Deletes a resource | Yes | No | No |
+Stateless request/response protocol. HTTP/1.1 and HTTP/2 run over TCP; **HTTP/3 runs over QUIC, which uses UDP**. Stateless messages let proxies balance, cache and compress them.
 
-(Idempotent means it can be called many times without different outcomes.)
+| Method | Use | Safe | Idempotent |
+|---|---|---|---|
+| GET | Read | Yes | Yes |
+| POST | Create or trigger | No | No |
+| PUT | Create or replace | No | Yes |
+| PATCH | Partial update | No | Not guaranteed |
+| DELETE | Remove | No | Yes |
 
-**TCP**: connection-oriented, handshake to open and close. Guarantees delivery, order and integrity via sequence numbers, checksums, acknowledgements and retransmission; also flow control and congestion control. Those guarantees add delay and make it less efficient than UDP. Web servers keep many connections open for throughput, using lots of memory; use **connection pooling** (and UDP where applicable). Use for web servers, database info, SMTP, FTP, SSH. Choose TCP when you need all data intact and want automatic best-estimate use of throughput.
+Idempotent means repeating the request has the same intended effect as sending it once. Cache mostly GET. Make retried POSTs safe with an **idempotency key**.
 
-**UDP**: connectionless; guarantees only at the datagram level; datagrams may be out of order or lost; no congestion control; more efficient. Can broadcast to a subnet (useful for DHCP because the client has no IP yet). Use for VoIP, video chat, streaming, realtime multiplayer games. Choose UDP when you need the lowest latency, late data is worse than lost data, or you want your own error correction.
+**Disadvantage:** header and request/response overhead; server push needs SSE or WebSocket.
 
-**RPC**: a client runs a procedure in another address space (usually a remote server), coded like a local call. Frameworks: Protobuf, Thrift, Avro. Steps: client program calls the client stub, which marshals the procedure id and arguments; the client communication module sends it; the server communication module hands packets to the server stub, which unmarshals and calls the server procedure; the response reverses the path. RPC is about **exposing behaviors**, often for internal communication where you can hand-craft calls for performance. Disadvantages: tight coupling of client to service implementation; a new API for every operation or use case; hard to debug; may not leverage existing tooling (for example caching RPC calls in Squid takes extra effort).
+### TCP and UDP
 
-**REST**: client/server architecture where the client acts on resources managed by the server; communication must be stateless and cacheable. Four qualities: identify resources (same URI regardless of operation), change with representations (verbs, headers, body), self-descriptive errors (use status codes), **HATEOAS** (the response carries the links to valid next actions, so available actions change with resource state). REST is about **exposing data**, minimizes client/server coupling, is common for public HTTP APIs, and being stateless suits horizontal scaling and partitioning. Disadvantages: poor fit when resources are not naturally hierarchical (e.g. "all records updated in the last hour matching these events" needs path + query + body); only a few verbs (moving expired documents to an archive folder does not map cleanly); nested resources need multiple round trips (bad on mobile); responses bloat over time as fields are added for all clients.
-
-| Operation | RPC | REST |
+| | TCP | UDP |
 |---|---|---|
-| Signup | POST /signup | POST /persons |
-| Resign | POST /resign {"personid": "1234"} | DELETE /persons/1234 |
-| Read a person | GET /readPerson?personid=1234 | GET /persons/1234 |
-| Read a person's items | GET /readUsersItemsList?personid=1234 | GET /persons/1234/items |
-| Add an item | POST /addItemToUsersItemsList {"personid","itemid"} | POST /persons/1234/items {"itemid": "456"} |
-| Update an item | POST /modifyItem {"itemid","key":"value"} | PUT /items/456 {"key":"value"} |
-| Delete an item | POST /removeItem {"itemid": "456"} | DELETE /items/456 |
+| Gives | Ordered, reliable byte stream with flow and congestion control | Independent datagrams |
+| Use for | Most APIs, databases, mail, file transfer | DNS, real-time media, games, base for QUIC |
+| Disadvantage | Handshake cost; head-of-line blocking; connection state | Loss, reordering and congestion are your problem |
 
-Rule of thumb from the primer: REST for external, public APIs; RPC for internal service-to-service calls. Choose a native SDK when you know the target platform, want to control how logic is accessed and how errors are handled, and performance and end-user experience are the priority.
+Pool connections. Streamed video-on-demand usually travels over HTTP, not raw UDP.
+
+### RPC and REST
+
+| | RPC | REST |
+|---|---|---|
+| Model | Call a procedure on another service | Act on resources with HTTP methods |
+| Fits | Internal calls; gRPC or Thrift with typed schemas | Public APIs; HTTP caching and tooling |
+| Disadvantage | Couples caller to service; looks local but fails like a network | Awkward for actions and complex queries; over- or under-fetching, round trips |
+
+Strict REST includes hypermedia links (HATEOAS), which many "REST" APIs omit. Set a timeout or deadline on every remote call.
+
+**Go deeper:** `networking-caching-apis.md` (protocols, API styles, rate limiting).
 
 ## Security
 
-The primer's section is brief. Baseline unless the role demands more:
-- Encrypt in transit and at rest.
-- Sanitize all user input, or any input parameter exposed to users, to prevent XSS and SQL injection.
-- Use parameterized queries to prevent SQL injection.
-- Use the principle of least privilege.
+Hygiene floor:
 
-The AWS walkthrough adds: open only necessary ports (80, 443, and 22 only for whitelisted IPs), block outbound connections from the web server where possible, put the web server in a public subnet and everything else in a private subnet of a VPC, and whitelist IPs per component. Further reading it lists: API security checklist, security guide for developers, OWASP top ten.
+| Practice | Disadvantage |
+|---|---|
+| Encrypt in transit and at rest | Key management and rotation work |
+| Parameterized queries (SQL injection); context-aware output encoding (XSS); validate input | Validation or sanitising alone is not enough |
+| Authenticate every caller; authorize every object access | Policy complexity, extra checks |
+| Least privilege; secrets in a secrets manager | Friction, more setup |
+| Expose only the edge; app and data tiers private | More network design; not a substitute for identity |
+| Rate limit and log security events | False positives; log cost and sensitive data in logs |
 
-## Gaps in the primer (general knowledge, not from the repo)
+The primer's AWS example opens SSH to listed IPs; prefer audited, identity-based access with no open admin port.
 
-These come up in real designs. When you use them, say they go beyond the primer.
-- **Consistent hashing** for sharded caches and databases (the primer names it and lists it as under development).
-- **Scatter-gather** for distributed search (the primer's Twitter solution mentions it).
-- **Rate limiting** and **idempotency keys** for APIs and retries.
-- **Log-based message brokers** (Kafka) when ordered, replayable streams matter. The primer lists Kafka among its real-world architecture references.
-- **Observability**: metrics, logs, traces, alerting. The AWS solution lists monitoring tools but gives little detail.
+**Go deeper:** `security.md` (threat models, identity, tenancy, privacy, supply chain).
+
+## Beyond the primer
+
+| Topic | Cost to name | File |
+|---|---|---|
+| Consistent hashing, scatter-gather, MapReduce | Uneven load; tail latency; batch delay | `building-blocks.md` |
+| SLOs, observability, safe deploys | Instrumentation and process effort | `reliability.md` |
+| LLM and agent systems | Cost, latency, non-determinism | `ai-systems.md` |
+
+Worked designs: `case-studies.md`, `real-world.md`.
+
+## Changed since the 2017 primer
+
+- Master/slave is now primary/replica or leader/follower.
+- CAP "pick two" gives way to PACELC and named consistency models.
+- HTTP/3 runs over QUIC, not TCP.
+- Modular monolith first; microservices are not the assumed destination.
+- Replayable logs and idempotency are basic vocabulary.
+- Distributed SQL widens the SQL vs NoSQL choice.
+- Security now centres on identity, authorization and threat models.
+
+## Interview one-liners
+
+- "Partitions are not optional; the question is what we give up when one happens, and what latency we pay otherwise."
+- "Redundancy only multiplies nines if failures are independent."
+- "A cache is a second copy, so tell me how it goes stale."
+- "A queue buys time, not capacity: consumers must still keep up on average."
+- "I'd start with one relational database and name the signal that would make me change."
+
+## Volatile facts (verify before quoting)
+
+See `freshness.md` for how to verify.
+
+| Fact | As of | Source URL |
+|---|---|---|
+| MySQL 8.4 removed the old master/slave replication statements | 2024 | https://docs.oracle.com/cd/E17952_01/mysql-8.4-relnotes-en/news-8-4-0.html |
+| Kafka 4.0 removed ZooKeeper (KRaft only) | March 2025 | https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/ |
+| Redis 8 added an AGPLv3 licence option | May 2025 | https://redis.io/blog/agplv3/ |
+| Valkey is a BSD-3 fork of Redis 7.2.4 | December 2026 | https://valkey.io/blog/ |
+
+## Sources
+
+- https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf
+- https://www.postgresql.org/docs/current/transaction-iso.html
+- https://www.rfc-editor.org/rfc/rfc9114.html
+- https://docs.oracle.com/cd/E17952_01/mysql-8.4-relnotes-en/news-8-4-0.html
+- https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/
+- https://redis.io/blog/agplv3/
+- https://valkey.io/blog/
+- System Design Primer (CC BY 4.0): https://github.com/donnemartin/system-design-primer
